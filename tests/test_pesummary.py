@@ -754,12 +754,13 @@ class TestPESummarySubmitDagCommand(unittest.TestCase):
 
     def test_evolve_spins_forwards_flag_present(self):
         prod = make_production(pesummary_meta={"evolve spins": "forwards"})
-        # Note: "fowards" is a typo in the source that is preserved intentionally.
-        self.assertTrue(self._has("--evolve_spins_fowards", prod))
+        self.assertTrue(self._has("--evolve_spins_forwards", prod))
 
-    def test_evolve_spins_forwards_value(self):
+    def test_evolve_spins_forwards_is_a_bare_flag(self):
         prod = make_production(pesummary_meta={"evolve spins": "forwards"})
-        self.assertEqual(self._value("--evolve_spins_fowards", prod), "True")
+        parts = self._parts(prod)
+        idx = parts.index("--evolve_spins_forwards")
+        self.assertTrue(idx + 1 >= len(parts) or parts[idx + 1] != "True")
 
     def test_evolve_spins_backwards_flag_present(self):
         prod = make_production(pesummary_meta={"evolve spins": "backwards"})
@@ -774,12 +775,12 @@ class TestPESummarySubmitDagCommand(unittest.TestCase):
     def test_evolve_spins_both_directions(self):
         prod = make_production(pesummary_meta={"evolve spins": "forwards backwards"})
         parts = self._parts(prod)
-        self.assertIn("--evolve_spins_fowards", parts)
+        self.assertIn("--evolve_spins_forwards", parts)
         self.assertIn("--evolve_spins_backwards", parts)
 
     def test_evolve_spins_flags_absent_when_not_in_meta(self):
         parts = self._parts()
-        self.assertNotIn("--evolve_spins_fowards", parts)
+        self.assertNotIn("--evolve_spins_forwards", parts)
         self.assertNotIn("--evolve_spins_backwards", parts)
 
     # --- Optional: NRSur fits ---

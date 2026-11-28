@@ -221,7 +221,10 @@ class PESummary(Pipeline):
 
         if "evolve spins" in self.meta:
             if "forwards" in self.meta["evolve spins"]:
-                command += ["--evolve_spins_fowards", "True"]
+                # PESummary defines --evolve_spins_forwards as a bare flag; a
+                # misspelled name or an extra value is silently ignored by its
+                # parse_known_args call, so emit the exact flag with no value.
+                command += ["--evolve_spins_forwards"]
             if "backwards" in self.meta["evolve spins"]:
                 command += ["--evolve_spins_backwards", "precession_averaged"]
 
