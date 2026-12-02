@@ -978,6 +978,9 @@ class TestPESummaryContainer(unittest.TestCase):
         )
         patcher.start()
         self.addCleanup(patcher.stop)
+        credentials = patch("asimov_pesummary.pesummary.issue_credentials")
+        self.credentials = credentials.start()
+        self.addCleanup(credentials.stop)
 
     def pipeline(self, **settings):
         production = make_production(pesummary_meta=settings)
@@ -1062,6 +1065,17 @@ class TestPESummaryContainer(unittest.TestCase):
         self.assertIn("touch pesummary/.pesummary_chain_complete", script)
         self.assertEqual(script.count("--baseurl"), 1)
         self.assertIn(webdir, description["transfer_input_files"].split(","))
+
+    def test_credentials_are_requested(self):
+        pipeline = self.pipeline(container=self.IMAGE)
+        command = self.command(pipeline)
+        self.submit(pipeline, lambda: pipeline._submit(command, False))
+        description = self.credentials.call_args[0][0]
+        self.assertEqual(description["use_oauth_services"], "scitokens")
+
+        self.credentials.side_effect = RuntimeError("authorise at https://x/y")
+        with self.assertRaisesRegex(PipelineException, "https://x/y"):
+            pipeline._submit(command, False)
 
     def test_missing_input(self):
         pipeline = self.pipeline(container=self.IMAGE)

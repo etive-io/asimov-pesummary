@@ -20,6 +20,7 @@ from .condor import (
     SHARED_FILESYSTEM_GETENV,
     container_submission,
     environment_string,
+    issue_credentials,
 )
 
 #: ``scheduler:`` keys which may also be given in ``postprocessing: pesummary``.
@@ -428,6 +429,15 @@ class PESummary(Pipeline):
         with open(script_path, "w") as handle:
             handle.write(script)
         os.chmod(script_path, os.stat(script_path).st_mode | stat.S_IXUSR)
+        return self._submit_job(description)
+
+    def _submit_job(self, description):
+        try:
+            issue_credentials(description)
+        except RuntimeError as error:
+            raise PipelineException(
+                f"PESummary production {self.production.name}: {error}"
+            ) from error
         return self.scheduler.submit(create_job_from_dict(description))
 
     def _submit_description(self):
@@ -496,8 +506,7 @@ class PESummary(Pipeline):
             print(submit_description)
 
         if not dryrun:
-            job = create_job_from_dict(submit_description)
-            cluster_id = self.scheduler.submit(job)
+            cluster_id = self._submit_job(submit_description)
         else:
             cluster_id = 0
 
@@ -578,8 +587,7 @@ class PESummary(Pipeline):
             print(submit_description)
 
         if not dryrun:
-            job = create_job_from_dict(submit_description)
-            cluster_id = self.scheduler.submit(job)
+            cluster_id = self._submit_job(submit_description)
         else:
             cluster_id = 0
 
