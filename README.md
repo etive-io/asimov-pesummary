@@ -49,6 +49,26 @@ pip install -e ".[docs,test]"
 
 Once installed, the PESummary pipeline is automatically available in Asimov for post-processing parameter estimation results.
 
+## Containers and the Open Science Grid
+
+Set `container` (under `scheduler`, or `postprocessing: pesummary`) to run the
+job in an apptainer image which provides `summarypages` and `summarymodify`.
+HTCondor only.
+
+```yaml
+postprocessing:
+  pesummary:
+    container: osdf:///igwn/cit/staging/<user>/<image>.sif
+    osg: true
+```
+
+A `/cvmfs/...` image is used in place; anything else is transferred with the
+job. `osg`, `desired sites`, `scitoken issuer`, `environment variables`,
+`additional files` and `analysis executable` (the name of `summarypages` inside
+the image) are also read. Input files are copied to `<rundir>/inputs` and sent
+with the job; the pages are transferred back into the web directory. The page
+base URL is worked out on the submit host; set `base url` to override it.
+
 ## Requirements
 
 - Python >= 3.9
