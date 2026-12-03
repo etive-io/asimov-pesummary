@@ -249,7 +249,7 @@ class PESummary(Pipeline):
 
         if "evolve spins" in self.meta:
             if "forwards" in self.meta["evolve spins"]:
-                command += ["--evolve_spins_fowards", "True"]
+                command += ["--evolve_spins_forwards", "True"]
             if "backwards" in self.meta["evolve spins"]:
                 command += ["--evolve_spins_backwards", "precession_averaged"]
 
