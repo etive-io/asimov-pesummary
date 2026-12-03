@@ -1,8 +1,12 @@
 """Defines the interface with generic analysis pipelines."""
 
+import getpass
 import importlib.resources
 import os
 import shlex
+import shutil
+import socket
+import stat
 
 from asimov import utils  # NoQA
 from asimov import config, logger, logging, LOGGER_LEVEL  # NoQA
@@ -11,6 +15,24 @@ from asimov.scheduler_utils import create_job_from_dict  # NoQA
 import otter  # NoQA
 from asimov.storage import Store  # NoQA
 from asimov.pipeline import Pipeline, PipelineException, PipelineLogger  # NoQA
+
+from .condor import (
+    SHARED_FILESYSTEM_GETENV,
+    container_submission,
+    environment_string,
+    issue_credentials,
+)
+
+#: ``scheduler:`` keys which may also be given in ``postprocessing: pesummary``.
+_SCHEDULER_KEYS = (
+    "container",
+    "osg",
+    "desired sites",
+    "scitoken issuer",
+    "environment variables",
+    "additional files",
+    "analysis executable",
+)
 
 
 class PESummary(Pipeline):
@@ -258,6 +280,166 @@ class PESummary(Pipeline):
             return rundir
         return self.subject.work_dir
 
+    def _scheduler_settings(self):
+        """
+        The production's ``scheduler`` settings, overridden by any given in
+        ``postprocessing: pesummary``.
+        """
+        inherited = self.production.meta.get("scheduler") or {}
+        settings = {k: inherited[k] for k in _SCHEDULER_KEYS if k in inherited}
+        # `analysis executable` inherited from the event or project is
+        # normally another pipeline's; only this pipeline's own one counts.
+        settings.pop("analysis executable", None)
+        settings.update({k: self.meta[k] for k in _SCHEDULER_KEYS if k in self.meta})
+        if settings.get("osg") and not settings.get("container"):
+            raise PipelineException(
+                f"PESummary production {self.production.name}: `osg` needs "
+                "`container`: jobs on the Open Science Grid cannot use software "
+                "installed on the submit host."
+            )
+        return settings
+
+    def _on_slurm(self):
+        scheduler = (self.production.meta.get("scheduler") or {}).get("type")
+        scheduler = scheduler or config.get("scheduler", "type", fallback="")
+        return str(scheduler).lower() == "slurm"
+
+    def _base_url(self, webdir):
+        """
+        The URL the pages will be served from, worked out here because the
+        job only sees a relative web directory.
+        """
+        if "base url" in self.meta:
+            return self.meta["base url"]
+        try:
+            from pesummary.utils.utils import guess_url
+        except ImportError:
+            return webdir
+        return guess_url(webdir, socket.getfqdn(), getpass.getuser())
+
+    def _submit_in_container(self, steps, dryrun, completion_marker=None):
+        """
+        Submit an ordered list of ``(executable, arguments)`` as one job in
+        ``scheduler: container``.
+
+        Nothing relies on a shared filesystem: input files are gathered into
+        ``<rundir>/inputs`` and transferred, the pages are written to a
+        relative directory with the web directory's name, and that directory
+        is transferred back beside where it belongs. If a step refers to
+        pages already published (adding to, or editing, them) they are sent
+        with the job too.
+        """
+        settings = self._scheduler_settings()
+        if self._on_slurm():
+            raise PipelineException("`container` is only supported with HTCondor.")
+        webdir = self._webdir()
+        local = os.path.basename(webdir)
+        rundir = self._rundir()
+        staged = {}
+        needs_existing = False
+
+        def stage(path):
+            if path not in staged:
+                name = os.path.basename(path)
+                while name in staged.values():
+                    name = f"{len(staged)}-{name}"
+                if not os.path.isfile(path):
+                    raise PipelineException(
+                        f"PESummary production {self.production.name}: cannot "
+                        f"send {path} with the job: it is not a file."
+                    )
+                staged[path] = name
+            return f"inputs/{staged[path]}"
+
+        def localise(argument):
+            nonlocal needs_existing
+            if argument == webdir:
+                return local
+            if argument.startswith(webdir + os.sep):
+                needs_existing = True
+                return os.path.join(local, os.path.relpath(argument, webdir))
+            if os.path.isabs(argument):
+                return stage(argument)
+            label, separator, path = argument.partition(":")
+            if separator and os.path.isabs(path):
+                return f"{label}:{stage(path)}"
+            return argument
+
+        lines = [
+            "#!/bin/bash",
+            "set -e",
+            # Home may be missing or read-only on the execute node.
+            'export MPLCONFIGDIR="$PWD/cache/matplotlib"',
+            'export NUMBA_CACHE_DIR="$PWD/cache/numba"',
+            'mkdir -p "$MPLCONFIGDIR" "$NUMBA_CACHE_DIR"',
+            f"mkdir -p {shlex.quote(local)}",
+        ]
+        for executable, arguments in steps:
+            name = os.path.basename(executable)
+            if name == "summarypages":
+                name = settings.get("analysis executable") or name
+            if "--existing_webdir" in arguments:
+                needs_existing = True
+            rewritten = [localise(str(argument)) for argument in arguments]
+            if name != "summarymodify":
+                rewritten += ["--baseurl", self._base_url(webdir)]
+            lines.append(shlex.join([name, *rewritten]))
+        if completion_marker is not None:
+            marker = os.path.join(local, os.path.relpath(completion_marker, webdir))
+            lines.append(f"touch {shlex.quote(marker)}")
+        script = "\n".join(lines) + "\n"
+        script_path = os.path.join(rundir, "pesummary.sh")
+
+        inputs = []
+        if staged:
+            inputs.append(os.path.join(rundir, "inputs"))
+        if needs_existing:
+            inputs.append(webdir)
+
+        description = self._submit_description()
+        description.pop("getenv", None)
+        description.update(container_submission(settings, inputs))
+        description["executable"] = script_path
+        # The pages come back into the parent of the web directory.
+        description["initialdir"] = os.path.dirname(webdir)
+        description["transfer_output_files"] = local
+
+        self.logger.info(f"PE summary command:\n{script}")
+        if dryrun:
+            print("PESUMMARY COMMAND")
+            print("-----------------")
+            print(script)
+            print("SUBMIT DESCRIPTION")
+            print("------------------")
+            print(description)
+            return 0
+
+        if completion_marker is not None:
+            try:
+                os.remove(completion_marker)
+            except FileNotFoundError:
+                pass
+        os.makedirs(os.path.dirname(webdir), exist_ok=True)
+        inputs_directory = os.path.join(rundir, "inputs")
+        shutil.rmtree(inputs_directory, ignore_errors=True)
+        if staged:
+            os.makedirs(inputs_directory)
+        for path, name in staged.items():
+            shutil.copyfile(path, os.path.join(inputs_directory, name))
+        with open(script_path, "w") as handle:
+            handle.write(script)
+        os.chmod(script_path, os.stat(script_path).st_mode | stat.S_IXUSR)
+        return self._submit_job(description)
+
+    def _submit_job(self, description):
+        try:
+            issue_credentials(description)
+        except RuntimeError as error:
+            raise PipelineException(
+                f"PESummary production {self.production.name}: {error}"
+            ) from error
+        return self.scheduler.submit(create_job_from_dict(description))
+
     def _submit_description(self):
         """
         Build the HTCondor submit description fields shared by every
@@ -271,7 +453,7 @@ class PESummary(Pipeline):
             "error": f"{self._rundir()}/pesummary.err",
             "log": f"{self._rundir()}/pesummary.log",
             "request_cpus": self.meta["multiprocess"],
-            "getenv": "true",
+            "getenv": "true" if self._on_slurm() else SHARED_FILESYSTEM_GETENV,
             "batch_name": f"Summary Pages/{self.subject.name}/{self.production.name}",
             "request_memory": "8192MB",
             "should_transfer_files": "YES",
@@ -280,6 +462,14 @@ class PESummary(Pipeline):
         if "accounting group" in self.meta:
             submit_description["accounting_group_user"] = config.get("condor", "user")
             submit_description["accounting_group"] = self.meta["accounting group"]
+        settings = self._scheduler_settings()
+        if not settings.get("container"):
+            if settings.get("environment variables"):
+                submit_description["environment"] = environment_string(
+                    settings["environment variables"]
+                )
+            if settings.get("scitoken issuer"):
+                submit_description["use_oauth_services"] = settings["scitoken issuer"]
         return submit_description
 
     def _submit(self, command, dryrun):
@@ -289,6 +479,10 @@ class PESummary(Pipeline):
         single ``summarypages`` invocation -- both the single-analysis path
         and the subject-analysis add/full-rebuild paths.
         """
+        if self._scheduler_settings().get("container"):
+            self.subject = self.production.event
+            return self._submit_in_container([(self.executable, command)], dryrun)
+
         with utils.set_directory(self._rundir()):
             with open("pesummary.sh", "w") as bash_file:
                 bash_file.write(f"{self.executable} " + " ".join(command))
@@ -312,8 +506,7 @@ class PESummary(Pipeline):
             print(submit_description)
 
         if not dryrun:
-            job = create_job_from_dict(submit_description)
-            cluster_id = self.scheduler.submit(job)
+            cluster_id = self._submit_job(submit_description)
         else:
             cluster_id = 0
 
@@ -354,6 +547,10 @@ class PESummary(Pipeline):
         completion_marker : str, optional
             Path to touch once every step has succeeded.
         """
+        if self._scheduler_settings().get("container"):
+            self.subject = self.production.event
+            return self._submit_in_container(steps, dryrun, completion_marker)
+
         lines = ["#!/bin/bash", "set -e"]
         lines += [shlex.join([executable, *args]) for executable, args in steps]
         if completion_marker is not None:
@@ -390,8 +587,7 @@ class PESummary(Pipeline):
             print(submit_description)
 
         if not dryrun:
-            job = create_job_from_dict(submit_description)
-            cluster_id = self.scheduler.submit(job)
+            cluster_id = self._submit_job(submit_description)
         else:
             cluster_id = 0
 

@@ -2,7 +2,10 @@
 
 import os
 import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -951,6 +954,155 @@ class TestPESummaryBashFile(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # TestPESummaryHTCondorSubmit
 # ---------------------------------------------------------------------------
+
+class TestPESummaryContainer(unittest.TestCase):
+    """``container``, on the local pool and on the OSG."""
+
+    IMAGE = "osdf:///igwn/cit/staging/someone/pesummary.sif"
+
+    def setUp(self):
+        self.directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.directory)
+        files = {}
+        for name in ("config.ini", "samples.hdf5", "H1.dat", "L1.dat"):
+            files[name] = os.path.join(self.directory, "upstream", name)
+            os.makedirs(os.path.dirname(files[name]), exist_ok=True)
+            with open(files[name], "w") as handle:
+                handle.write(name)
+        self.files = files
+        values = dict(_CONFIG)
+        values[("project", "root")] = os.path.join(self.directory, "project")
+        patcher = patch(
+            "asimov_pesummary.pesummary.config.get",
+            side_effect=lambda s, o, **kw: values.get((s, o), kw.get("fallback", "")),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        credentials = patch("asimov_pesummary.pesummary.issue_credentials")
+        self.credentials = credentials.start()
+        self.addCleanup(credentials.stop)
+
+    def pipeline(self, **settings):
+        production = make_production(pesummary_meta=settings)
+        production.rundir = os.path.join(self.directory, "run")
+        pipeline = PESummary(production)
+        pipeline._scheduler = MagicMock()
+        pipeline._scheduler.submit.return_value = 7
+        return pipeline
+
+    def command(self, pipeline):
+        return [
+            "--webdir", pipeline._webdir(), "--labels", "Prod0", "--gw",
+            "--config", self.files["config.ini"],
+            "--samples", self.files["samples.hdf5"],
+            "--psds", f"H1:{self.files['H1.dat']}", f"L1:{self.files['L1.dat']}",
+        ]
+
+    def submit(self, pipeline, call):
+        with patch("asimov_pesummary.pesummary.create_job_from_dict",
+                   side_effect=dict):
+            self.assertEqual(call(), 7)
+        return pipeline._scheduler.submit.call_args[0][0]
+
+    def script(self):
+        with open(os.path.join(self.directory, "run", "pesummary.sh")) as handle:
+            return handle.read()
+
+    def test_nothing_refers_to_the_submit_host(self):
+        pipeline = self.pipeline(container=self.IMAGE, **{"base url": "https://x/y"})
+        command = self.command(pipeline)
+        description = self.submit(pipeline, lambda: pipeline._submit(command, False))
+        script = self.script()
+        self.assertNotIn(self.directory, script)
+        self.assertIn("summarypages --webdir pesummary", script)
+        self.assertIn("--psds H1:inputs/H1.dat L1:inputs/L1.dat", script)
+        self.assertIn("--baseurl https://x/y", script)
+        self.assertEqual(description["MY.SingularityImage"], '"./pesummary.sif"')
+        self.assertEqual(
+            description["transfer_input_files"],
+            f"{self.IMAGE},{os.path.join(self.directory, 'run', 'inputs')}",
+        )
+        self.assertEqual(description["transfer_output_files"], "pesummary")
+        self.assertEqual(description["initialdir"],
+                         os.path.dirname(pipeline._webdir()))
+        self.assertNotIn("getenv", description)
+
+    def test_script_runs_in_a_bare_directory(self):
+        pipeline = self.pipeline(container=self.IMAGE)
+        command = self.command(pipeline)
+        self.submit(pipeline, lambda: pipeline._submit(command, False))
+        scratch = os.path.join(self.directory, "scratch")
+        os.makedirs(os.path.join(scratch, "bin"))
+        shutil.copy(os.path.join(self.directory, "run", "pesummary.sh"), scratch)
+        shutil.copytree(os.path.join(self.directory, "run", "inputs"),
+                        os.path.join(scratch, "inputs"))
+        stand_in = os.path.join(scratch, "bin", "summarypages")
+        with open(stand_in, "w") as handle:
+            handle.write("#!/bin/bash\ntest -f inputs/samples.hdf5 && "
+                         "touch pesummary/home.html\n")
+        os.chmod(stand_in, 0o755)
+        environment = dict(os.environ,
+                           PATH=f"{scratch}/bin:{os.environ['PATH']}")
+        subprocess.run(["./pesummary.sh"], cwd=scratch, env=environment, check=True)
+        self.assertTrue(os.path.exists(os.path.join(scratch, "pesummary", "home.html")))
+
+    def test_chain_sends_the_published_pages(self):
+        pipeline = self.pipeline(container=self.IMAGE)
+        webdir = pipeline._webdir()
+        metafile = os.path.join(webdir, "samples", "posterior_samples.h5")
+        marker = os.path.join(webdir, ".pesummary_chain_complete")
+        steps = [
+            (pipeline.modify_executable,
+             ["--samples", metafile, "--webdir", webdir, "--remove_label", "a"]),
+            (pipeline.executable, ["--webdir", webdir, "--samples", metafile]),
+        ]
+        description = self.submit(
+            pipeline, lambda: pipeline._submit_chain(steps, False, marker)
+        )
+        script = self.script()
+        self.assertIn("summarymodify --samples pesummary/samples/posterior_samples.h5",
+                      script)
+        self.assertIn("touch pesummary/.pesummary_chain_complete", script)
+        self.assertEqual(script.count("--baseurl"), 1)
+        self.assertIn(webdir, description["transfer_input_files"].split(","))
+
+    def test_credentials_are_requested(self):
+        pipeline = self.pipeline(container=self.IMAGE)
+        command = self.command(pipeline)
+        self.submit(pipeline, lambda: pipeline._submit(command, False))
+        description = self.credentials.call_args[0][0]
+        self.assertEqual(description["use_oauth_services"], "scitokens")
+
+        self.credentials.side_effect = RuntimeError("authorise at https://x/y")
+        with self.assertRaisesRegex(PipelineException, "https://x/y"):
+            pipeline._submit(command, False)
+
+    def test_missing_input(self):
+        pipeline = self.pipeline(container=self.IMAGE)
+        with self.assertRaisesRegex(PipelineException, "/nowhere/x.h5"):
+            pipeline._submit(["--samples", "/nowhere/x.h5"], False)
+
+    def test_scheduler_section_is_read(self):
+        pipeline = self.pipeline()
+        pipeline.production.meta["scheduler"] = {
+            "container": self.IMAGE, "osg": True,
+            "analysis executable": "bilby_pipe_analysis",
+        }
+        command = self.command(pipeline)
+        description = self.submit(pipeline, lambda: pipeline._submit(command, False))
+        self.assertNotIn("MY.DESIRED_Sites", description)
+        self.assertNotIn("bilby_pipe_analysis", self.script())
+
+    def test_osg_needs_a_container(self):
+        pipeline = self.pipeline(osg=True)
+        with self.assertRaisesRegex(PipelineException, "needs"):
+            pipeline._submit_description()
+
+    def test_without_a_container_no_blanket_getenv(self):
+        description = self.pipeline()._submit_description()
+        self.assertNotEqual(description["getenv"], "true")
+        self.assertIn("PATH", description["getenv"])
+
 
 class TestPESummaryHTCondorSubmit(unittest.TestCase):
     """Exercises submit_dag's use of the asimov 0.7 scheduler interface
