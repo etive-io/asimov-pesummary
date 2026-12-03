@@ -321,6 +321,7 @@ Asimov ledger.  All keys are optional unless noted.</p>
 <span class="w">    </span><span class="nt">cosmology</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Planck15_lal</span>
 <span class="w">    </span><span class="nt">redshift</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">exact</span>
 <span class="w">    </span><span class="nt">skymap samples</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2000</span>
+<span class="w">    </span><span class="nt">no ligo skymap</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">     </span><span class="c1"># pass --no_ligo_skymap (see note below)</span>
 <span class="w">    </span><span class="nt">evolve spins</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">forwards</span><span class="w">   </span><span class="c1"># "forwards", "backwards", or "forwards backwards"</span>
 <span class="w">    </span><span class="nt">calculate</span><span class="p">:</span>
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">precessing snr</span>
@@ -330,6 +331,13 @@ Asimov ledger.  All keys are optional unless noted.</p>
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mass_1_source</span>
 <span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mass_2_source</span>
 </pre></div>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p><code class="docutils literal notranslate"><span class="pre">no</span> <span class="pre">ligo</span> <span class="pre">skymap:</span> <span class="pre">true</span></code> skips the <code class="docutils literal notranslate"><span class="pre">ligo.skymap</span></code> plot. Use it when every
+posterior sample has the same sky position (for example simple-pe’s output):
+<code class="docutils literal notranslate"><span class="pre">ligo.skymap</span></code>’s KDE clustering never terminates on identical points, so
+<code class="docutils literal notranslate"><span class="pre">summarypages</span></code> writes all of its pages and then runs indefinitely.</p>
 </div>
 </section>
 <section id="subject-analyses">

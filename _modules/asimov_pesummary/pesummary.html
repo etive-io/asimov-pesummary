@@ -532,6 +532,12 @@
         <span class="k">if</span> <span class="s2">"skymap samples"</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">meta</span><span class="p">:</span>
             <span class="n">command</span> <span class="o">+=</span> <span class="p">[</span><span class="s2">"--nsamples_for_skymap"</span><span class="p">,</span> <span class="nb">str</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">meta</span><span class="p">[</span><span class="s2">"skymap samples"</span><span class="p">])]</span>
 
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">meta</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"no ligo skymap"</span><span class="p">):</span>
+            <span class="c1"># ligo.skymap's KDE clustering never terminates when every</span>
+            <span class="c1"># posterior sample has the same sky position (as e.g. simple-pe</span>
+            <span class="c1"># produces), so summarypages runs forever after writing its pages.</span>
+            <span class="n">command</span> <span class="o">+=</span> <span class="p">[</span><span class="s2">"--no_ligo_skymap"</span><span class="p">]</span>
+
         <span class="k">if</span> <span class="s2">"evolve spins"</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">meta</span><span class="p">:</span>
             <span class="k">if</span> <span class="s2">"forwards"</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">meta</span><span class="p">[</span><span class="s2">"evolve spins"</span><span class="p">]:</span>
                 <span class="n">command</span> <span class="o">+=</span> <span class="p">[</span><span class="s2">"--evolve_spins_fowards"</span><span class="p">,</span> <span class="s2">"True"</span><span class="p">]</span>
