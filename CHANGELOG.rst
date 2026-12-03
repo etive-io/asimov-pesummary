@@ -1,13 +1,21 @@
 Unreleased
 ==========
 
+Features
+--------
+
+**Containers and the Open Science Grid**
+  ``container`` (in ``scheduler`` or ``postprocessing: pesummary``) runs the job in an
+  apptainer image, transferring its inputs and the finished pages, and ``osg`` allows it
+  onto the Open Science Grid. Jobs no longer set ``getenv = true``, which LIGO Data Grid
+  pools refuse.
+  
 **``no ligo skymap`` option**
   Setting ``no ligo skymap: true`` in ``postprocessing.pesummary`` passes ``--no_ligo_skymap`` to
   ``summarypages``. ``ligo.skymap``'s KDE clustering never terminates when every posterior sample has
   the same sky position (as simple-pe produces), which left ``summarypages`` running indefinitely
   after writing its pages.
-  
-  
+
 Bug Fixes
 ---------
 
